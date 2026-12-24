@@ -1,16 +1,28 @@
 """
 Tkinter UI logic for the sheet cutting app.
 """
+import queue
+import threading
 import tkinter as tk
-from tkinter import ttk, scrolledtext, messagebox, Canvas, Frame, Scrollbar
-from models.part import Part, Placement, Sheet
+from tkinter import filedialog, messagebox, ttk
+
+from config import DEFAULT_SHEET_SIZES
+from export.google_sheets import GoogleSheetsExporter
+from models.part import Part
 from packing.engine import PackingEngine
 from visualization.visualizer import CuttingPlanVisualizer
-from export.google_sheets import GoogleSheetsExporter
-from config import DEFAULT_SHEET_SIZES
-import threading
-import queue
-import time
+
+# Label, attribute of Part, type
+FIELDS = [
+    ("Означение", "ref", str),
+    ("Име", "name", str),
+    ("Материал", "material", str),
+    ("Дебелина (мм)", "thickness", float),
+    ("Ширина (мм)", "width", float),
+    ("Височина (мм)", "height", float),
+    ("Количество", "qty", int),
+]
+
 
 class SheetCuttingApp:
     def __init__(self, root):
@@ -18,301 +30,221 @@ class SheetCuttingApp:
         self.root.title("Дигитален Трион")
         self.root.geometry("1000x800")
 
-        # Configure the grid layout
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-
-        # Create a frame for the sheet size selection
-        self.sheet_size_frame = ttk.LabelFrame(self.root, text="Размер на листа")
-        self.sheet_size_frame.grid(row=0, column=0, sticky="ew", padx=10, pady=10)
-
-        # Create a combobox for sheet size selection
-        self.sheet_size_var = tk.StringVar()
-        self.sheet_size_combobox = ttk.Combobox(self.sheet_size_frame, textvariable=self.sheet_size_var)
-        self.sheet_size_combobox["values"] = list(DEFAULT_SHEET_SIZES.keys())
-        self.sheet_size_combobox.grid(row=0, column=0, padx=5, pady=5)
-        self.sheet_size_combobox.bind("<<ComboboxSelected>>", self.on_sheet_size_selected)
-
-        # Create a button to add a new custom sheet size
-        self.add_sheet_size_button = ttk.Button(self.sheet_size_frame, text="Добави размер", command=self.add_sheet_size)
-        self.add_sheet_size_button.grid(row=0, column=1, padx=5, pady=5)
-
-        # Create a frame for the parts list
-        self.parts_frame = ttk.LabelFrame(self.root, text="Части")
-        self.parts_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
-
-        # Configure the parts frame grid
-        self.parts_frame.columnconfigure(0, weight=1)
-        self.parts_frame.rowconfigure(0, weight=1)
-
-        # Create a treeview for displaying parts
-        self.parts_treeview = ttk.Treeview(self.parts_frame, columns=("width", "height", "quantity"), show="headings")
-        self.parts_treeview.heading("width", text="Ширина")
-        self.parts_treeview.heading("height", text="Височина")
-        self.parts_treeview.heading("quantity", text="Количество")
-        self.parts_treeview.grid(row=0, column=0, sticky="nsew")
-
-        # Create a scrollbar for the parts treeview
-        self.parts_scrollbar = ttk.Scrollbar(self.parts_frame, orient="vertical", command=self.parts_treeview.yview)
-        self.parts_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.parts_treeview.configure(yscrollcommand=self.parts_scrollbar.set)
-
-        # Create a frame for the part details
-        self.part_details_frame = ttk.LabelFrame(self.root, text="Детайли за част")
-        self.part_details_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=10)
-
-        # Create labels and entries for part details
-        ttk.Label(self.part_details_frame, text="Ширина:").grid(row=0, column=0, padx=5, pady=5)
-        self.part_width_var = tk.StringVar()
-        self.part_width_entry = ttk.Entry(self.part_details_frame, textvariable=self.part_width_var)
-        self.part_width_entry.grid(row=0, column=1, padx=5, pady=5)
-
-        ttk.Label(self.part_details_frame, text="Височина:").grid(row=1, column=0, padx=5, pady=5)
-        self.part_height_var = tk.StringVar()
-        self.part_height_entry = ttk.Entry(self.part_details_frame, textvariable=self.part_height_var)
-        self.part_height_entry.grid(row=1, column=1, padx=5, pady=5)
-
-        ttk.Label(self.part_details_frame, text="Количество:").grid(row=2, column=0, padx=5, pady=5)
-        self.part_quantity_var = tk.StringVar()
-        self.part_quantity_entry = ttk.Entry(self.part_details_frame, textvariable=self.part_quantity_var)
-        self.part_quantity_entry.grid(row=2, column=1, padx=5, pady=5)
-
-        # Create buttons for part operations
-        self.add_part_button = ttk.Button(self.part_details_frame, text="Добави част", command=self.add_part)
-        self.add_part_button.grid(row=3, column=0, padx=5, pady=5)
-
-        self.remove_part_button = ttk.Button(self.part_details_frame, text="Премахни част", command=self.remove_part)
-        self.remove_part_button.grid(row=3, column=1, padx=5, pady=5)
-
-        # Create a frame for the cutting plan visualization
-        self.visualization_frame = ttk.LabelFrame(self.root, text="Визуализация на рязането")
-        self.visualization_frame.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=10, pady=10)
-
-        # Configure the visualization frame grid
-        self.visualization_frame.columnconfigure(0, weight=1)
-        self.visualization_frame.rowconfigure(0, weight=1)
-
-        # Create a canvas for the cutting plan visualization
-        self.visualization_canvas = Canvas(self.visualization_frame)
-        self.visualization_canvas.grid(row=0, column=0, sticky="nsew")
-
-        # Create a scrollbar for the visualization canvas
-        self.visualization_scrollbar = Scrollbar(self.visualization_frame, orient="vertical", command=self.visualization_canvas.yview)
-        self.visualization_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.visualization_canvas.configure(yscrollcommand=self.visualization_scrollbar.set)
-
-        # Create a frame for the Google Sheets export
-        self.export_frame = ttk.LabelFrame(self.root, text="Експорт в Google Sheets")
-        self.export_frame.grid(row=3, column=0, sticky="ew", padx=10, pady=10)
-
-        # Create a button to export the cutting plan to Google Sheets
-        self.export_button = ttk.Button(self.export_frame, text="Експортиране", command=self.export_to_google_sheets)
-        self.export_button.grid(row=0, column=0, padx=5, pady=5)
-
-        # Create a status bar
-        self.status_bar = ttk.Label(self.root, text="Добре дошли в приложението за рязане на листове!", relief=tk.SUNKEN, anchor="w")
-        self.status_bar.grid(row=4, column=0, columnspan=2, sticky="ew")
-
-        # Initialize the packing engine and visualizer
-        self.packing_engine = PackingEngine()
-        self.visualizer = CuttingPlanVisualizer(self.visualization_canvas)
-
-        # Initialize the parts and sheet variables
         self.parts = []
-        self.sheet = None
+        self.sheets = []
+        self.sheet_sizes = list(DEFAULT_SHEET_SIZES)
+        self.next_part_id = 1
+        self.editing_part = None
+        # Worker threads never touch Tk; they send results through this queue
+        self.messages = queue.Queue()
 
-        # Bind the treeview selection event
-        self.parts_treeview.bind("<<TreeviewSelect>>", self.on_part_selected)
+        self.setup_ui()
+        self.poll_messages()
 
-        # Update the UI elements
-        self.update_sheet_size_combobox()
-        self.update_parts_treeview()
-        self.update_status_bar()
+    def setup_ui(self):
+        input_frame = ttk.LabelFrame(self.root, text="Детайли на част")
+        input_frame.pack(padx=10, pady=10, fill=tk.X)
+        self.entries = {}
+        for row, (label, attr, _) in enumerate(FIELDS):
+            ttk.Label(input_frame, text=f"{label}:").grid(row=row, column=0, padx=5, pady=2, sticky=tk.W)
+            entry = ttk.Entry(input_frame, width=25)
+            entry.grid(row=row, column=1, padx=5, pady=2)
+            self.entries[attr] = entry
+        buttons = ttk.Frame(input_frame)
+        buttons.grid(row=len(FIELDS), column=0, columnspan=2, pady=5, sticky=tk.W)
+        self.save_button = ttk.Button(buttons, text="Добави част", command=self.save_part)
+        self.save_button.pack(side=tk.LEFT, padx=5)
+        ttk.Button(buttons, text="Отказ", command=self.cancel_edit).pack(side=tk.LEFT, padx=5)
 
-    def on_sheet_size_selected(self, event):
-        """
-        Event handler for sheet size selection.
-        """
-        selected_size = self.sheet_size_var.get()
-        if selected_size in DEFAULT_SHEET_SIZES:
-            width, height = DEFAULT_SHEET_SIZES[selected_size]
-            self.sheet = Sheet(width, height)
-            self.visualizer.set_sheet(self.sheet)
-            self.update_status_bar()
+        sizes_frame = ttk.LabelFrame(input_frame, text="Размери на листове (мм)")
+        sizes_frame.grid(row=0, column=2, rowspan=len(FIELDS), padx=30, sticky=tk.N)
+        self.size_vars = []
+        for size in self.sheet_sizes:
+            var = tk.BooleanVar(value=True)
+            ttk.Checkbutton(sizes_frame, text=f"{size[0]} x {size[1]}", variable=var).pack(
+                anchor=tk.W, padx=10, pady=2)
+            self.size_vars.append(var)
 
-    def add_sheet_size(self):
-        """
-        Add a new custom sheet size.
-        """
-        # Open a dialog to get the custom sheet size from the user
-        dialog = CustomSheetSizeDialog(self.root)
-        self.root.wait_window(dialog.top)
+        table_frame = ttk.LabelFrame(self.root, text="Списък на части")
+        table_frame.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
+        columns = [attr for _, attr, _ in FIELDS]
+        self.parts_tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        for label, attr, _ in FIELDS:
+            self.parts_tree.heading(attr, text=label)
+            self.parts_tree.column(attr, width=110)
+        scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.parts_tree.yview)
+        self.parts_tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.parts_tree.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
-        # If the user provided a valid size, add it to the combobox and select it
-        if dialog.result:
-            size_name, (width, height) = dialog.result
-            DEFAULT_SHEET_SIZES[size_name] = (width, height)
-            self.sheet_size_combobox["values"] = list(DEFAULT_SHEET_SIZES.keys())
-            self.sheet_size_var.set(size_name)
-            self.on_sheet_size_selected(None)
+        button_frame = ttk.Frame(self.root)
+        button_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Button(button_frame, text="Редактирай", command=self.edit_part).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="Изтрий", command=self.delete_part).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="Изчисти всичко", command=self.clear_all).pack(side=tk.LEFT, padx=5)
+        self.calc_button = ttk.Button(button_frame, text="Изчисли план", command=self.calculate)
+        self.calc_button.pack(side=tk.LEFT, padx=5)
+        self.show_button = ttk.Button(button_frame, text="Покажи план", command=self.show_plan, state=tk.DISABLED)
+        self.show_button.pack(side=tk.LEFT, padx=5)
+        self.export_button = ttk.Button(
+            button_frame, text="Експорт в Google Sheets", command=self.export_plan, state=tk.DISABLED)
+        self.export_button.pack(side=tk.LEFT, padx=5)
 
-    def add_part(self):
-        """
-        Add a new part to the cutting plan.
-        """
-        try:
-            width = float(self.part_width_var.get())
-            height = float(self.part_height_var.get())
-            quantity = int(self.part_quantity_var.get())
-            part = Part(width, height, quantity)
-            self.parts.append(part)
-            self.update_parts_treeview()
-            self.update_status_bar()
-        except ValueError:
-            messagebox.showerror("Грешка", "Моля, въведете валидни стойности за частите.")
+        self.progress = ttk.Progressbar(self.root, maximum=100)
+        self.progress.pack(padx=10, fill=tk.X)
+        self.status_bar = ttk.Label(self.root, text="Добавете части, за да започнете.", relief=tk.SUNKEN, anchor=tk.W)
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
-    def remove_part(self):
-        """
-        Remove the selected part from the cutting plan.
-        """
-        selected_item = self.parts_treeview.selection()
-        if selected_item:
-            part_index = self.parts_treeview.index(selected_item)
-            del self.parts[part_index]
-            self.update_parts_treeview()
-            self.update_status_bar()
+    # Parts
 
-    def on_part_selected(self, event):
-        """
-        Event handler for part selection in the treeview.
-        """
-        selected_item = self.parts_treeview.selection()
-        if selected_item:
-            part_index = self.parts_treeview.index(selected_item)
-            part = self.parts[part_index]
-            self.part_width_var.set(part.width)
-            self.part_height_var.set(part.height)
-            self.part_quantity_var.set(part.quantity)
-
-    def export_to_google_sheets(self):
-        """
-        Export the cutting plan to Google Sheets.
-        """
-        if not self.sheet or not self.parts:
-            messagebox.showwarning("Предупреждение", "Моля, добавете лист и части преди експортиране.")
-            return
-
-        # Create a new thread for the export process
-        export_thread = threading.Thread(target=self.run_export_to_google_sheets)
-        export_thread.start()
-
-    def run_export_to_google_sheets(self):
-        """
-        Run the export process in a separate thread.
-        """
-        try:
-            exporter = GoogleSheetsExporter()
-            exporter.export_cutting_plan(self.sheet, self.parts)
-            self.show_export_success_message()
-        except Exception as e:
-            self.show_export_error_message(str(e))
-
-    def show_export_success_message(self):
-        """
-        Show a success message after exporting to Google Sheets.
-        """
-        self.root.after(0, messagebox.showinfo, "Успех", "Планът за рязане беше експортиран успешно в Google Sheets.")
-
-    def show_export_error_message(self, error_message):
-        """
-        Show an error message after a failed export to Google Sheets.
-        """
-        self.root.after(0, messagebox.showerror, "Грешка при експортиране", error_message)
-
-    def update_sheet_size_combobox(self):
-        """
-        Update the sheet size combobox values.
-        """
-        self.sheet_size_combobox["values"] = list(DEFAULT_SHEET_SIZES.keys())
-        if self.sheet:
-            size_name = next((name for name, dims in DEFAULT_SHEET_SIZES.items() if dims == (self.sheet.width, self.sheet.height)), None)
-            self.sheet_size_var.set(size_name)
-
-    def update_parts_treeview(self):
-        """
-        Update the parts treeview with the current parts list.
-        """
-        self.parts_treeview.delete(*self.parts_treeview.get_children())
-        for part in self.parts:
-            self.parts_treeview.insert("", "end", values=(part.width, part.height, part.quantity))
-
-    def update_status_bar(self):
-        """
-        Update the status bar text.
-        """
-        if self.sheet:
-            self.status_bar.config(text=f"Лист: {self.sheet.width}x{self.sheet.height} мм")
-        else:
-            self.status_bar.config(text="Добре дошли в приложението за рязане на листове!")
-
-# Custom dialog class for adding a new sheet size
-class CustomSheetSizeDialog:
-    def __init__(self, parent):
-        self.top = tk.Toplevel(parent)
-        self.top.title("Добавяне на нов размер на листа")
-        self.top.geometry("300x200")
-
-        self.result = None
-
-        # Create labels and entries for sheet size
-        ttk.Label(self.top, text="Име на размера:").grid(row=0, column=0, padx=5, pady=5)
-        self.size_name_var = tk.StringVar()
-        self.size_name_entry = ttk.Entry(self.top, textvariable=self.size_name_var)
-        self.size_name_entry.grid(row=0, column=1, padx=5, pady=5)
-
-        ttk.Label(self.top, text="Ширина:").grid(row=1, column=0, padx=5, pady=5)
-        self.width_var = tk.StringVar()
-        self.width_entry = ttk.Entry(self.top, textvariable=self.width_var)
-        self.width_entry.grid(row=1, column=1, padx=5, pady=5)
-
-        ttk.Label(self.top, text="Височина:").grid(row=2, column=0, padx=5, pady=5)
-        self.height_var = tk.StringVar()
-        self.height_entry = ttk.Entry(self.top, textvariable=self.height_var)
-        self.height_entry.grid(row=2, column=1, padx=5, pady=5)
-
-        # Create buttons for dialog actions
-        self.ok_button = ttk.Button(self.top, text="OK", command=self.on_ok)
-        self.ok_button.grid(row=3, column=0, padx=5, pady=5)
-
-        self.cancel_button = ttk.Button(self.top, text="Отказ", command=self.on_cancel)
-        self.cancel_button.grid(row=3, column=1, padx=5, pady=5)
-
-        # Center the dialog on the parent window
-        self.top.transient(parent)
-        self.top.grab_set()
-        parent.wait_window(self.top)
-
-    def on_ok(self):
-        """
-        Handle the OK button click.
-        """
-        size_name = self.size_name_var.get().strip()
-        width = self.width_var.get().strip()
-        height = self.height_var.get().strip()
-
-        if size_name and width and height:
+    def read_entries(self):
+        values = {}
+        for label, attr, kind in FIELDS:
+            text = self.entries[attr].get().strip()
+            if not text:
+                raise ValueError(f"Попълнете полето „{label}“.")
             try:
-                width = float(width)
-                height = float(height)
-                self.result = (size_name, (width, height))
-                self.top.destroy()
+                value = kind(text.replace(",", ".")) if kind is float else kind(text)
             except ValueError:
-                messagebox.showerror("Грешка", "Моля, въведете валидни числови стойности за ширина и височина.")
-        else:
-            messagebox.showerror("Грешка", "Моля, попълнете всички полета.")
+                raise ValueError(f"Невалидна стойност за „{label}“.") from None
+            if kind is not str and not 0 < value < float("inf"):
+                raise ValueError(f"„{label}“ трябва да е положително число.")
+            values[attr] = value
+        return values
 
-    def on_cancel(self):
-        """
-        Handle the Cancel button click.
-        """
-        self.top.destroy()
+    def save_part(self):
+        """Add a new part, or save the one being edited."""
+        try:
+            values = self.read_entries()
+        except ValueError as e:
+            messagebox.showerror("Грешка", str(e))
+            return
+        if self.editing_part:
+            for attr, value in values.items():
+                setattr(self.editing_part, attr, value)
+        else:
+            self.parts.append(Part(part_id=self.next_part_id, **values))
+            self.next_part_id += 1
+        self.cancel_edit()
+        self.parts_changed()
+
+    def selected_part(self):
+        selection = self.parts_tree.selection()
+        return self.parts[self.parts_tree.index(selection[0])] if selection else None
+
+    def edit_part(self):
+        part = self.selected_part()
+        if part:
+            self.cancel_edit()
+            self.editing_part = part
+            for attr, entry in self.entries.items():
+                entry.insert(0, str(getattr(part, attr)))
+            self.save_button.config(text="Запази")
+
+    def cancel_edit(self):
+        self.editing_part = None
+        self.save_button.config(text="Добави част")
+        for entry in self.entries.values():
+            entry.delete(0, tk.END)
+
+    def delete_part(self):
+        part = self.selected_part()
+        if part:
+            self.parts.remove(part)
+            self.cancel_edit()
+            self.parts_changed()
+
+    def clear_all(self):
+        self.parts = []
+        self.cancel_edit()
+        self.parts_changed()
+
+    def parts_changed(self):
+        """Refresh the table and drop the plan, which no longer matches the parts."""
+        self.parts_tree.delete(*self.parts_tree.get_children())
+        for part in self.parts:
+            self.parts_tree.insert("", tk.END, values=[getattr(part, attr) for _, attr, _ in FIELDS])
+        self.set_plan([])
+        self.set_status(f"Брой части: {sum(p.qty for p in self.parts)}", 0)
+
+    # Calculation, plan and export
+
+    def calculate(self):
+        sizes = [size for size, var in zip(self.sheet_sizes, self.size_vars) if var.get()]
+        if not self.parts or not sizes:
+            messagebox.showwarning("Предупреждение", "Добавете части и изберете поне един размер на лист.")
+            return
+        self.set_plan([])
+        self.calc_button.config(state=tk.DISABLED)
+        # Copies, so that edits during the calculation do not affect it
+        parts = [Part(p.id, p.ref, p.name, p.material, p.thickness, p.width, p.height, p.qty) for p in self.parts]
+        source = [p.to_dict() for p in self.parts]
+
+        def work():
+            sheets = PackingEngine(sizes).calculate_plan(
+                parts, lambda message: self.messages.put(("progress", message)))
+            self.messages.put(("plan", (sheets, source)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_plan(self):
+        CuttingPlanVisualizer(self.root, self.sheets)
+
+    def export_plan(self):
+        key_file = filedialog.askopenfilename(
+            title="Ключ на Google service account", filetypes=[("JSON", "*.json")])
+        if not key_file:
+            return
+        sheets = self.sheets
+        self.set_status("Експортиране...", 0)
+        self.export_button.config(state=tk.DISABLED)
+
+        def work():
+            self.messages.put(("exported", GoogleSheetsExporter(key_file).export_cutting_plan(sheets)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll_messages(self):
+        while True:
+            try:
+                kind, data = self.messages.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "progress":
+                self.set_status(*data)
+            elif kind == "plan":
+                self.finish_calculation(*data)
+            elif kind == "exported":
+                self.finish_export(data)
+        self.root.after(100, self.poll_messages)
+
+    def finish_calculation(self, sheets, source):
+        self.calc_button.config(state=tk.NORMAL)
+        if not sheets:
+            messagebox.showerror("Грешка", self.status_bar.cget("text"))
+        elif source != [p.to_dict() for p in self.parts]:
+            self.set_status("Частите са променени. Изчислете плана отново.", 0)
+        else:
+            self.set_plan(sheets)
+            self.set_status(f"Готово. Брой листове: {len(sheets)}", 100)
+            self.show_plan()
+
+    def finish_export(self, spreadsheet_id):
+        self.set_plan(self.sheets)
+        if spreadsheet_id:
+            url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
+            self.set_status(f"Експортирано: {url}", 100)
+            messagebox.showinfo("Успех", f"Планът е експортиран:\n{url}")
+        else:
+            self.set_status("Експортирането е неуспешно.", 0)
+            messagebox.showerror("Грешка", "Експортирането е неуспешно. Подробности има в конзолата.")
+
+    def set_plan(self, sheets):
+        self.sheets = sheets
+        state = tk.NORMAL if sheets else tk.DISABLED
+        self.show_button.config(state=state)
+        self.export_button.config(state=state)
+
+    def set_status(self, text, progress):
+        self.status_bar.config(text=text)
+        self.progress.config(value=progress)

@@ -24,9 +24,9 @@ class CuttingPlanVisualizer:
         main_frame = ttk.Frame(self.vis_window)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         notebook = ttk.Notebook(main_frame)
-        notebook.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         info_frame = ttk.LabelFrame(main_frame, text="Детайли за Частта", width=300)
         info_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
+        notebook.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.part_info_text = scrolledtext.ScrolledText(
             info_frame, wrap=tk.WORD, height=10, width=35)
         self.part_info_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
@@ -88,6 +88,13 @@ class CuttingPlanVisualizer:
             canvas.bind("<ButtonRelease-1>", lambda event: self.end_pan(event))
             canvas.bind("<Leave>", lambda event, t=tab: self.on_canvas_leave(t))
 
+    @staticmethod
+    def placed_size(placement):
+        """Width and height as placed on the sheet, after any rotation."""
+        if placement.rotated:
+            return placement.height, placement.width
+        return placement.width, placement.height
+
     def generate_sheet_vector(self, canvas, sheet, zoom_level=1.0):
         canvas.delete("all")
         sheet_w, sheet_h = sheet.size
@@ -132,8 +139,9 @@ class CuttingPlanVisualizer:
         for placement in placements:
             x = placement.x * canvas_scale
             y = placement.y * canvas_scale
-            w = placement.width * canvas_scale
-            h = placement.height * canvas_scale
+            part_w, part_h = self.placed_size(placement)
+            w = part_w * canvas_scale
+            h = part_h * canvas_scale
             sp = placement.spacing
             sp_x = sp.get('x', placement.x - 5) * canvas_scale
             sp_y = sp.get('y', placement.y - 5) * canvas_scale
@@ -176,8 +184,7 @@ class CuttingPlanVisualizer:
         for placement in placements:
             px = placement.x
             py = placement.y
-            pw = placement.width
-            ph = placement.height
+            pw, ph = self.placed_size(placement)
             for cell in grid:
                 cx, cy = cell['x'], cell['y']
                 if px <= cx < px + pw and py <= cy < py + ph:
@@ -201,8 +208,7 @@ class CuttingPlanVisualizer:
         for placement in tab.sheet.placements:
             px = placement.x * scale
             py = placement.y * scale
-            pw = placement.width * scale
-            ph = placement.height * scale
+            pw, ph = (side * scale for side in self.placed_size(placement))
             if px <= x <= px + pw and py <= y <= py + ph:
                 found_part = placement
                 break
@@ -225,7 +231,7 @@ class CuttingPlanVisualizer:
             f"Размери: {part.width} x {part.height} мм\n"
             f"Ориентация: {'Завъртяна' if part.rotated else 'Нормална'}\n"
             f"Позиция: ({part.x:.1f}, {part.y:.1f}) мм\n"
-            f"Площ: {part.width * part.height / 10000:.2f} cm²\n")
+            f"Площ: {part.width * part.height / 100:.2f} cm²\n")
         self.part_info_text.config(state=tk.DISABLED)
         self.update_sheet_info(tab)
 
@@ -238,8 +244,8 @@ class CuttingPlanVisualizer:
         self.sheet_info_text.insert(tk.END, 
             f"Размер на листа: {w} x {h} мм\n"
             f"Обща площ: {w * h / 1000000:.2f} m²\n"
-            f"Използвана площ: {eff['used_area'] / 10000:.2f} cm²\n"
-            f"Отпадък: {eff['waste_area'] / 10000:.2f} cm²\n"
+            f"Използвана площ: {eff['used_area'] / 100:.2f} cm²\n"
+            f"Отпадък: {eff['waste_area'] / 100:.2f} cm²\n"
             f"Ефективност: {eff['efficiency']:.1f}%\n"
             f"Брой части: {len(sheet.placements)}\n"
             f"Алгоритъм: {sheet.algorithm}\n"
@@ -304,7 +310,7 @@ class CuttingPlanVisualizer:
             return "Всички части са поставени с правилни разстояния - няма застъпвания"
 
     def rect_overlap(self, r1, r2):
-        return not (r1['x2'] < r2['x1'] or 
-                   r1['x1'] > r2['x2'] or 
-                   r1['y2'] < r2['y1'] or 
-                   r1['y1'] > r2['y2'])
+        return not (r1['x2'] <= r2['x1'] or 
+                   r1['x1'] >= r2['x2'] or 
+                   r1['y2'] <= r2['y1'] or 
+                   r1['y1'] >= r2['y2'])

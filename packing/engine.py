@@ -1,13 +1,16 @@
 """
 Packing engine and optimization logic for the sheet cutting app.
 """
+import math
+import time
+import traceback
+
 from rectpack import newPacker
 from rectpack.maxrects import MaxRectsBaf, MaxRectsBl
 from rectpack.skyline import SkylineMwf, SkylineBlWm
 from rectpack.guillotine import GuillotineBafSas
 from typing import List, Callable, Dict, Any
 from models.part import Part, Placement, Sheet
-from config import DEFAULT_SHEET_SIZES
 
 ALGORITHMS = [
     (MaxRectsBaf, "MaxRects Best-Area-Fit"),
@@ -34,9 +37,11 @@ class PackingEngine:
             total_parts = sum(p.qty for p in parts)
             processed_parts = 0
             progress_callback(("Започва изчислението...", 0))
-            import math
-            import time
             start_time = time.time()
+            too_big = [p.ref for p in parts if not self.fits_any_sheet(p)]
+            if too_big:
+                progress_callback((f"Грешка: Не се събират на никой лист: {', '.join(too_big)}", 100))
+                return None
             for group_key, group_parts in groups.items():
                 material, thickness = group_key
                 all_pieces = []
@@ -89,15 +94,18 @@ class PackingEngine:
                             for idx, piece in enumerate(sorted_pieces):
                                 packer.add_rect(piece['width'] + 10, piece['height'] + 10, rid=idx)
                             packer.pack()
-                            if packer.rect_list() and len(packer.rect_list()) < len(sorted_pieces):
+                            # Add sheets until every piece is placed
+                            while len(packer.rect_list()) < len(sorted_pieces):
+                                if time.time() - start_time > 300:
+                                    break
                                 unpacked_count = len(sorted_pieces) - len(packer.rect_list())
                                 additional_bins = max(1, math.ceil(unpacked_count / 5))
                                 for sheet_size in self.sheet_sizes:
-                                    eff_width = sheet_size[0] - 20
-                                    eff_height = sheet_size[1] - 20
                                     for _ in range(additional_bins):
-                                        packer.add_bin(eff_width, eff_height, bid=sheet_size)
+                                        packer.add_bin(sheet_size[0] - 20, sheet_size[1] - 20, bid=sheet_size)
                                 packer.pack()
+                            if len(packer.rect_list()) < len(sorted_pieces):
+                                continue
                             total_sheet_area = 0
                             used_area = 0
                             placements_by_bin = {}
@@ -157,39 +165,7 @@ class PackingEngine:
                 if best_solution is None:
                     progress_callback(("Грешка: Неуспешно опаковане на частите", 100))
                     return None
-                if best_solution:
-                    optimized_solution = {}
-                    for bin_id, sheet_data in best_solution.items():
-                        placements = sheet_data['placements']
-                        used_area = sum(p.width * p.height for p in placements)
-                        sheet_w, sheet_h = sheet_data['sheet_size']
-                        sheet_area = sheet_w * sheet_h
-                        waste_percent = (sheet_area - used_area) / sheet_area * 100
-                        if waste_percent > 15:
-                            placements_dicts = [p.to_dict() if hasattr(p, 'to_dict') else p for p in placements]
-                            optimized_placements = self.optimize_sheet(
-                                placements_dicts,
-                                sheet_w,
-                                sheet_h
-                            )
-                            if optimized_placements:
-                                placements = [
-                                    Placement(
-                                        placement['part_id'],
-                                        placement['ref'],
-                                        placement['x'],
-                                        placement['y'],
-                                        placement['rotated'],
-                                        placement['width'],
-                                        placement['height'],
-                                        {}) for placement in optimized_placements
-                                ]
-                                used_area = sum(p['width'] * p['height'] for p in optimized_placements)
-                                waste_percent = (sheet_area - used_area) / sheet_area * 100
-                        sheet_data['placements'] = placements
-                        sheet_data['used_area'] = used_area
-                        optimized_solution[bin_id] = sheet_data
-                    best_solution = optimized_solution
+                group_sheets = []
                 for bin_id, sheet_data in best_solution.items():
                     sheet_size = sheet_data['sheet_size']
                     placements = sheet_data['placements']
@@ -197,7 +173,7 @@ class PackingEngine:
                     sheet_area = sheet_size[0] * sheet_size[1]
                     utilization = used_area / sheet_area if sheet_area > 0 else 0
                     efficiency = self.calculate_sheet_efficiency(sheet_size, placements)
-                    sheets.append(Sheet(
+                    group_sheets.append(Sheet(
                         size=sheet_size,
                         material=material,
                         thickness=thickness,
@@ -207,21 +183,30 @@ class PackingEngine:
                         utilization=utilization,
                         efficiency=efficiency
                     ))
+                sheets.extend(self.repack_group(group_sheets))
                 processed_parts += len(all_pieces)
                 progress_value = processed_parts / total_parts * 100
                 progress_callback((f"Опаковани {len(all_pieces)} части (Алгоритъм: {best_algorithm}, Сортиране: {best_sort})", progress_value))
-            sheets = self.global_optimization(sheets)
             return sheets
         except Exception as e:
-            import traceback
             traceback.print_exc()
             progress_callback((f"Грешка: {str(e)}", 100))
             return None
 
-    def global_optimization(self, sheets: List[Sheet]):
+    def fits_any_sheet(self, part: Part) -> bool:
+        w, h = part.width + 10, part.height + 10
+        return any(
+            (w <= sw - 20 and h <= sh - 20) or (h <= sw - 20 and w <= sh - 20)
+            for sw, sh in self.sheet_sizes
+        )
+
+    def repack_group(self, sheets: List[Sheet]):
+        """
+        Repack the sheets of one material and thickness together.
+        Keeps the original plan unless the new one places every part on less sheet area.
+        """
         if not sheets:
             return sheets
-        import math
         all_parts = []
         for sheet in sheets:
             all_parts.extend(sheet.placements)
@@ -297,94 +282,13 @@ class PackingEngine:
                 utilization=utilization,
                 efficiency=efficiency
             ))
+        def area(plan):
+            return sum(s.size[0] * s.size[1] for s in plan)
+
+        placed = sum(len(s.placements) for s in optimized_sheets)
+        if placed < len(all_parts) or area(optimized_sheets) >= area(sheets):
+            return sheets
         return optimized_sheets
-
-    def optimize_sheet(self, placements, sheet_w, sheet_h):
-        try:
-            parts = []
-            for p in placements:
-                parts.append({
-                    'part_id': p['part_id'],
-                    'width': p['width'],
-                    'height': p['height'],
-                    'ref': p['ref'],
-                    'rotated': p['rotated'],
-                    'x': p.get('x', 0),
-                    'y': p.get('y', 0)
-                })
-            parts.sort(key=lambda p: p['width'] * p['height'], reverse=True)
-            optimized_placements = []
-            placed_positions = []
-            for part in parts:
-                placed = False
-                for x in range(0, sheet_w - int(part['width']), 10):
-                    for y in range(0, sheet_h - int(part['height']), 10):
-                        if self.can_place(part, x, y, placed_positions):
-                            optimized_placements.append({
-                                'part_id': part['part_id'],
-                                'ref': part['ref'],
-                                'x': x,
-                                'y': y,
-                                'width': part['width'],
-                                'height': part['height'],
-                                'rotated': False
-                            })
-                            placed_positions.append((x, y, x + part['width'], y + part['height']))
-                            placed = True
-                            break
-                    if placed:
-                        break
-                if not placed and part['width'] != part['height']:
-                    for x in range(0, sheet_w - int(part['height']), 10):
-                        for y in range(0, sheet_h - int(part['width']), 10):
-                            if self.can_place(part, x, y, placed_positions, rotated=True):
-                                optimized_placements.append({
-                                    'part_id': part['part_id'],
-                                    'ref': part['ref'],
-                                    'x': x,
-                                    'y': y,
-                                    'width': part['height'],
-                                    'height': part['width'],
-                                    'rotated': True
-                                })
-                                placed_positions.append((x, y, x + part['height'], y + part['width']))
-                                placed = True
-                                break
-                        if placed:
-                            break
-                if not placed:
-                    optimized_placements.append({
-                        'part_id': part['part_id'],
-                        'ref': part['ref'],
-                        'x': part['x'],
-                        'y': part['y'],
-                        'width': part['width'],
-                        'height': part['height'],
-                        'rotated': part['rotated']
-                    })
-            return optimized_placements
-        except Exception as e:
-            print(f"Optimization failed: {e}")
-            return None
-
-    def can_place(self, part, x, y, placed_positions, rotated=False):
-        if rotated:
-            w, h = part['height'], part['width']
-        else:
-            w, h = part['width'], part['height']
-        new_rect = (x, y, x + w, y + h)
-        for rect in placed_positions:
-            if self.rect_overlap(new_rect, rect):
-                return False
-        if x < 0 or y < 0 or (x + w) > 2000 or (y + h) > 1000:
-            return False
-        return True
-
-    def rect_overlap(self, r1, r2):
-        return not (r1[2] < r2[0] or 
-                   r1[0] > r2[2] or 
-                   r1[3] < r2[1] or 
-                   r1[1] > r2[3])
 
     def calculate_sheet_efficiency(self, sheet_size, placements):
         w, h = sheet_size
